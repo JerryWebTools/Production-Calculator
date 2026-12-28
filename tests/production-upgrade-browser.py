@@ -145,30 +145,67 @@ def verify(browser, url, state, baseline, lang):
         }""", [NEW_CACHE,url])
         print(f"{lang}: online upgrade and all original storage bytes preserved; cache={cached}; update URL={page.url}",flush=True)
         assert all(r and r["ok"] and r["bytes"]>0 and r["current"] for r in cached.values()),cached
-        failures=[]
-        page.on("requestfailed",lambda req:failures.append((req.url,req.failure)))
+        # Distinguish service-worker cache reads, document commit and load
+        # completion. Capture failed resource and navigation details in CI.
+        events=[]
+        def record(kind, *parts):
+            if len(events)<160:
+                events.append([kind,*parts])
+        ctx.on("request",lambda req:record("request",req.method,req.url,req.resource_type))
+        ctx.on("response",lambda res:record("response",res.status,res.url,res.from_service_worker))
+        ctx.on("requestfailed",lambda req:record("failed",req.url,req.failure))
         state["offline"] = True
         ctx.set_offline(True)
-        # Independently verify a cold navigation from a new tab, without
-        # re-injecting any baseline data or discarding the original tab.
+        page.wait_for_function("!navigator.onLine")
+        probe=page.evaluate("""async base=>{
+          const urls=[new URL('index.html',base),new URL('app.js?v=27-release-1',base)];
+          return await Promise.all(urls.map(async url=>{
+            let timer;
+            try {
+              return await Promise.race([
+                fetch(url).then(async r=>({url:String(url),ok:r.ok,bytes:(await r.arrayBuffer()).byteLength})),
+                new Promise(resolve=>{timer=setTimeout(()=>resolve({url:String(url),error:'timeout'}),6000)})
+              ]);
+            } catch(e) {return {url:String(url),error:String(e)};}
+            finally {clearTimeout(timer);}
+          }));
+        }""",url)
+        print(f"{lang}: offline controlled-page asset probe={probe}",flush=True)
+        # A fresh app launch and the legacy ?updated reload are both mandatory.
+        # A probe is additional diagnostic evidence, not a substitute.
         reopened=ctx.new_page()
         reopened.on("pageerror",lambda e:errors.append(str(e)))
-        reopened.on("requestfailed",lambda req:failures.append((req.url,req.failure)))
+        reopened.on("console",lambda msg:record("console",msg.type,msg.text) if msg.type in ("error","warning") else None)
+        cdp=ctx.new_cdp_session(reopened)
+        cdp.send("Network.enable")
+        cdp.send("Page.enable")
+        cdp.on("Network.requestWillBeSent",lambda e:record("cdp-request",e.get("type"),e["request"]["url"]))
+        cdp.on("Network.responseReceived",lambda e:record("cdp-response",e.get("type"),e["response"]["url"],e["response"].get("fromServiceWorker")))
+        cdp.on("Network.loadingFailed",lambda e:record("cdp-failed",e.get("type"),e.get("errorText")))
+        cdp.on("Page.domContentEventFired",lambda e:record("cdp-domcontentloaded"))
         try:
-            launch=reopened.goto(url,wait_until="domcontentloaded",timeout=30000)
+            launch=reopened.goto(url,wait_until="commit",timeout=20000)
             assert launch and launch.from_service_worker
+            print(f"{lang}: fresh offline navigation committed; status={launch.status}",flush=True)
+            reopened.wait_for_load_state("domcontentloaded",timeout=15000)
             expect(reopened).to_have_title("Prod Calc · v2.7")
             assert not reopened.evaluate("navigator.onLine")
             assert reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)==after
             print(f"{lang}: offline fresh launch passed with original data",flush=True)
+        except Exception:
+            print(f"{lang}: offline launch diagnostics: {json.dumps(events,ensure_ascii=False)}",flush=True)
+            raise
         finally:
             reopened.close()
         try:
-            response = page.reload(wait_until="domcontentloaded",timeout=30000)
+            response = page.reload(wait_until="commit",timeout=20000)
+            assert response and response.from_service_worker
+            print(f"{lang}: legacy update URL offline reload committed",flush=True)
+            page.wait_for_load_state("domcontentloaded",timeout=15000)
         except Exception:
-            print(f"{lang}: offline reload failure; page={page.url}; failed requests={failures}",flush=True)
+            print(f"{lang}: offline reload failure; page={page.url}; events={json.dumps(events,ensure_ascii=False)}",flush=True)
             raise
-        assert response and response.from_service_worker
+        assert all(r.get("ok") and r.get("bytes",0)>0 for r in probe),probe
         expect(page).to_have_title("Prod Calc · v2.7")
         assert not page.evaluate("navigator.onLine")
         assert page.evaluate("key=>JSON.parse(localStorage.getItem(key)).language",PREF)==lang
@@ -217,6 +254,7 @@ if __name__ == "__main__":
             url=f"https://127.0.0.1:{server.server_port}/"
             try:
                 with sync_playwright() as pw, pw.chromium.launch(executable_path=which("chromium"),args=["--ignore-certificate-errors"]) as browser:
+                    print(f"Migration browser: Chromium {browser.version}",flush=True)
                     for lang in ("en","es"):verify(browser,url,state,baseline,lang)
             finally:
                 server.shutdown()

@@ -13,16 +13,28 @@ self.addEventListener('fetch',event=>{
  // New release tags still go to the network when an older worker controls a tab.
  const cache=caches.open(CACHE);
  const releaseAsset= url.searchParams.get('v')==='27-release-1';
+ const scope=new URL(self.registration.scope);
+ const appNavigation=request.mode==='navigate'&&
+  (url.pathname===scope.pathname||url.pathname===new URL('index.html',scope).pathname);
+ const explicitRefresh=url.searchParams.has('updated')||url.searchParams.has('refresh');
+ const installedShell=async()=> (await cache).match(new URL('index.html',scope));
  // Do not block navigation on a cache write or an indefinitely stalled fetch.
  // In particular, the old v2.6 updater leaves a cache-busting ?updated URL.
  const offlineCopy=async()=>{
   const stored=await cache;
   return (request.mode==='navigate'?
-   await stored.match(new URL('./index.html',self.registration.scope)):
+   await installedShell():
    await stored.match(request,{ignoreSearch:true}))||Response.error();
  };
  let cacheWrite=Promise.resolve();
  const response=(async()=>{
+  // Installed app launches use the precached release shell immediately.
+  // Release discovery is still network-only, and a deliberate update/refresh
+  // navigation checks the server. Never mix a newer HTML shell into this cache.
+  if(appNavigation&&!explicitRefresh){
+   const installed=await installedShell();
+   if(installed)return installed;
+  }
   if(releaseAsset){
    const installed=await (await cache).match(request,{ignoreSearch:true});
    if(installed)return installed;
@@ -39,7 +51,7 @@ self.addEventListener('fetch',event=>{
      reject(new Error('Network deadline exceeded'));
     },4000);})
    ]);
-   if(result.ok){
+   if(result.ok&&(!appNavigation||explicitRefresh)){
     const copy=result.clone();
     cacheWrite=cache.then(stored=>stored.put(request,copy)).catch(()=>{});
    }
