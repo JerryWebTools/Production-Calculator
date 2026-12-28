@@ -1,0 +1,61 @@
+name: PRODUCTION calculator checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  javascript-and-bulk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PRODUCTION
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check application JavaScript syntax
+        run: |
+          node --check app.js
+          node --check brain.js
+          node --check icons.js
+          node --check production-details.js
+          node --check quick-notes.js
+          node --check sw.js
+      - name: Check Bulk mathematical regression
+        run: node tests/bulk-regression.js
+      - name: Check actual Bulk integration
+        run: node tests/bulk-app-integration.js
+      - name: Check Line 1 calculation regression
+        run: node tests/line1-calculations.js
+      - name: Check Quick Seed calculation regression
+        run: node tests/quick-seed-calculations.js
+      - name: Check production-line calculation regressions
+        run: node tests/production-line-calculations.js
+      - name: Check Production Details time calculations
+        run: node tests/production-details.js
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Playwright and Chromium
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Check rendered calculation disclosures
+        run: python tests/production-details-browser.py --only disclosures
+      - name: Check rendered Phase 1 navigation and shared workflows
+        run: python tests/phase1-browser.py
+      - name: Check rendered Quick Notes behavior and visual refinements
+        run: python tests/phase2-browser.py
+      - name: Compare equivalent calculator workflows
+        run: python tests/calculator-consistency-browser.py
+      - name: Verify upgrade from deployed PRODUCTION v2.6 Release 1
+        run: python tests/production-upgrade-browser.py

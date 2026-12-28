@@ -1,7 +1,7 @@
 {
   "name": "Prod Calc",
   "short_name": "Prod Calc",
-  "description": "TEST VERSION ONLY \u2014 Seed production calculator",
+  "description": "Seed production calculator",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
