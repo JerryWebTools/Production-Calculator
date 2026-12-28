@@ -38,12 +38,12 @@ def verify(browser, url, state, baseline, lang):
         initial = {PREF:{"language":lang,"theme":"light" if es else "dark","color":"blue"},
                    SETTINGS:{"1|normalCorn|commercial":{"over":1.25,"chem":0}},
                    BRAIN:{"hangman":{"played":3,"wins":2}}}
-        ctx.add_init_script(f"""if (!sessionStorage.getItem('production-upgrade-fixture')) {{
+        page = ctx.new_page()
+        page.add_init_script(f"""if (!sessionStorage.getItem('production-upgrade-fixture')) {{
           for (const [k,v] of Object.entries({json.dumps(initial)})) localStorage.setItem(k,JSON.stringify(v));
           localStorage.setItem({json.dumps(DISMISS)},'yes');
           sessionStorage.setItem('production-upgrade-fixture','yes');
         }}""")
-        page = ctx.new_page()
         page.set_default_timeout(12000)
         get = lambda ident: page.locator("#" + ident)
         errors = []
@@ -128,9 +128,46 @@ def verify(browser, url, state, baseline, lang):
         for key in KEYS:
             assert after[key] == before[key], (key, before[key], after[key])
 
+        # Check the actual installed cache, not merely its name. The legacy
+        # updater navigates to a URL with ?updated=; a fresh PWA launch uses /.
+        cached = page.evaluate("""async ([key,base])=>{
+          const c=await caches.open(key);
+          const result={};
+          for(const path of ['./','./index.html','./app.js','./icons.js',
+              './production-details.js','./quick-notes.js','./styles.css',
+              './brain.js','./brain.css','./version.json']){
+            const r=await c.match(new URL(path,base));
+            result[path]=r?{ok:r.ok,bytes:(await r.clone().arrayBuffer()).byteLength,
+              current:path==='./index.html'||path==='./'?(await r.text()).includes('Prod Calc · v2.7'):
+                path==='./version.json'?(await r.json()).build==='v2.7-release-1':true}:null;
+          }
+          return result;
+        }""", [NEW_CACHE,url])
+        print(f"{lang}: online upgrade and all original storage bytes preserved; cache={cached}; update URL={page.url}",flush=True)
+        assert all(r and r["ok"] and r["bytes"]>0 and r["current"] for r in cached.values()),cached
+        failures=[]
+        page.on("requestfailed",lambda req:failures.append((req.url,req.failure)))
         state["offline"] = True
         ctx.set_offline(True)
-        response = page.reload(wait_until="domcontentloaded",timeout=30000)
+        # Independently verify a cold navigation from a new tab, without
+        # re-injecting any baseline data or discarding the original tab.
+        reopened=ctx.new_page()
+        reopened.on("pageerror",lambda e:errors.append(str(e)))
+        reopened.on("requestfailed",lambda req:failures.append((req.url,req.failure)))
+        try:
+            launch=reopened.goto(url,wait_until="domcontentloaded",timeout=30000)
+            assert launch and launch.from_service_worker
+            expect(reopened).to_have_title("Prod Calc · v2.7")
+            assert not reopened.evaluate("navigator.onLine")
+            assert reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)==after
+            print(f"{lang}: offline fresh launch passed with original data",flush=True)
+        finally:
+            reopened.close()
+        try:
+            response = page.reload(wait_until="domcontentloaded",timeout=30000)
+        except Exception:
+            print(f"{lang}: offline reload failure; page={page.url}; failed requests={failures}",flush=True)
+            raise
         assert response and response.from_service_worker
         expect(page).to_have_title("Prod Calc · v2.7")
         assert not page.evaluate("navigator.onLine")

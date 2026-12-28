@@ -13,26 +13,45 @@ self.addEventListener('fetch',event=>{
  // New release tags still go to the network when an older worker controls a tab.
  const cache=caches.open(CACHE);
  const releaseAsset= url.searchParams.get('v')==='27-release-1';
- const deadline=new AbortController();
- const timeout=setTimeout(()=>deadline.abort(),4000);
+ // Do not block navigation on a cache write or an indefinitely stalled fetch.
+ // In particular, the old v2.6 updater leaves a cache-busting ?updated URL.
+ const offlineCopy=async()=>{
+  const stored=await cache;
+  return (request.mode==='navigate'?
+   await stored.match(new URL('./index.html',self.registration.scope)):
+   await stored.match(request,{ignoreSearch:true}))||Response.error();
+ };
+ let cacheWrite=Promise.resolve();
  const response=(async()=>{
+  if(releaseAsset){
+   const installed=await (await cache).match(request,{ignoreSearch:true});
+   if(installed)return installed;
+  }
+  if(request.mode==='navigate'&&self.navigator.onLine===false)return offlineCopy();
+
+  const deadline=new AbortController();
+  let timeout;
   try{
-   if(releaseAsset){
-    const installed=await (await cache).match(request,{ignoreSearch:true});
-    if(installed)return installed;
+   const result=await Promise.race([
+    fetch(request,{signal:deadline.signal}),
+    new Promise((_,reject)=>{timeout=setTimeout(()=>{
+     deadline.abort();
+     reject(new Error('Network deadline exceeded'));
+    },4000);})
+   ]);
+   if(result.ok){
+    const copy=result.clone();
+    cacheWrite=cache.then(stored=>stored.put(request,copy)).catch(()=>{});
    }
-   const result=await fetch(request,{signal:deadline.signal});
-   if(result.ok)await (await cache).put(request,result.clone()).catch(()=>{});
    return result;
   }catch{
-   const stored=await cache;
-   return (await stored.match(request,{ignoreSearch:true}))||
-    (request.mode==='navigate'?await stored.match('./index.html'):Response.error());
+   return offlineCopy();
   }finally{
    clearTimeout(timeout);
   }
  })();
  event.respondWith(response);
+ event.waitUntil(response.then(()=>cacheWrite).catch(()=>{}));
 
 });
 
