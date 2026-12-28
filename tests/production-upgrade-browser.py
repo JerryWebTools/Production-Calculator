@@ -82,13 +82,26 @@ def verify(browser, url, state, baseline, lang):
         get("qsSaveOrder").click()
         expect(get("qsSavedOrders")).to_contain_text("Legacy Quick Seed")
         # A distinct unsaved draft proves it is not simply restored from the saved order.
-        get("qsEa").fill("4")
+        # The old editor moves the caret to the end on focus/click. Establish
+        # focus first, then select and replace using actual keyboard input.
+        quantity = get("qsEa")
+        expect(quantity).to_have_value("3")
+        quantity.click()
+        quantity.press("Control+a")
+        quantity.press("Backspace")
+        expect(quantity).to_have_value("")
+        quantity.press("4")
+        expect(quantity).to_have_value("4")
+        page.wait_for_function(
+            "key=>JSON.parse(localStorage.getItem(key))?.fields?.qsEa==='4'",
+            arg=DRAFT,
+        )
         get("homeShortcut").click()
         before = snapshot()
         assert all(before.values()), before
         assert len(json.loads(before[SAVED])) == 5
-        assert json.loads(before[DRAFT])["fields"]["qsEa"] == "4"
-        assert json.loads(before[ORDERS])[0]["fields"]["qsEa"] == "3"
+        assert json.loads(before[DRAFT])["fields"]["qsEa"] == "4", before[DRAFT]
+        assert json.loads(before[ORDERS])[0]["fields"]["qsEa"] == "3", before[ORDERS]
         assert json.loads(before[HISTORY]), "No old calculator history created"
 
         # A newly activated PRODUCTION worker must not discard a TEST cache.
