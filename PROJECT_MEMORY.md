@@ -1,10 +1,18 @@
-# Production Calculator — v2.7 Release 1 candidate
+# Production Calculator — v2.7 Release 1 (official)
+
+## Official release checkpoint — December 28, 2026 (Pacific)
+- **PRODUCTION v2.7 Release 1 is published.** Official URL: https://jerrywebtools.github.io/Production-Calculator/; build `v2.7-release-1`; cache `production-calculator-v27-release-1`.
+- PR #1 approved candidate `f5115aff46659a6119e25f5fa7df3117adf08e9e`: full hosted CI 52432024279 passed. Merged with user authorization at `2dc06c6d265a530598c3f60203d22ebf1d129be2` (exact same tree `83a1dea63c5c646e9a2fe9692f688c7c65011d2e`). PRODUCTION main points to this merge; previous v2.6 baseline is retained. TEST main remains `34f4b1f7ff9ee16708bb404cc6d9cca3e6d9078e` (Build 73).
+- Pages build and deployment run 52433460326 succeeded from that exact merge. Direct live HTTPS verification returned the official JSON release markers and matched the approved Git blob hash for all 17 tested paths (root, index, seven versioned JS/CSS assets, version JSON, service worker, manifest and five images).
+- Post-merge CI 52433461782 succeeded: twice verified direct v2.6 → v2.7 in en/es, eight legacy storage entries byte-for-byte, five saved orders, distinct Quick Seed draft/order, KG tare, cache and offline launch/reload; 28 rendered disclosures, 2 Phase 1 language profiles, 12 Phase 2 Quick Notes profiles, 20 equivalent calculator flows, syntax and all six Node suites. Playwright-managed Chromium 151 installs/activates correctly. The harness proves real uncached network failure and reasserts native CDP offline emulation when Chromium resets navigator.onLine after navigation; no fake navigator or reseeding.
+- Native verification of official v2.7 on the user's iPhone is **pending**: update from installed v2.6 without uninstalling/clearing storage, verify release screen, saved orders/drafts/settings/notes, representative calculation and offline reopening in airplane mode. User should report PASS/FAIL. Use production only within employer's approved workflow and verify calculations.
+- Phase 3 (production management) and Phase 4 (reports) not started. Do not begin without user direction. Preserve this release evidence; the documentation-only checkpoint is separate from the deployed main tree to avoid a second deployment for documentation.
 
 ## Scope and release history
-- Official PRODUCTION v2.6 Release 1 deployed source: `1df229eb4bf23f8e6e828b2b12412dba61755ee3`; Pages deployment run 46082665044.
+- Previous official PRODUCTION v2.6 Release 1 deployed source: `1df229eb4bf23f8e6e828b2b12412dba61755ee3`; Pages deployment run 46082665044.
 - Source for approved Phase 1 and Phase 2 workflows: TEST Build 73 merge `34f4b1f7ff9ee16708bb404cc6d9cca3e6d9078e` (PR #35), checkpoint `7a0ec48c9283492a9f57d630446c69bdb2d212f6`. TEST PR and post-merge CI passed, Pages run 52231447396 succeeded.
 - Native iPhone evidence supplied for TEST Build 73: release screen, retained folders/tags/notes, new-note keyboard opens, existing note opens without keyboard, compact timestamps and stronger text color. User reported Pass. This does not replace native verification of the official production upgrade.
-- User selected v2.7 Release 1 for PRODUCTION; preparation only. No merge, publication, production-main change, TEST change or Phase 3/4 work authorized here.
+- User selected v2.7 Release 1, then explicitly authorized official publication after the complete release gate passed. TEST and Phase 3/4 remain untouched.
 
 ## Candidate contract
 - Channel: PRODUCTION; `v2.7-release-1`; cache `production-calculator-v27-release-1`.
@@ -13,7 +21,7 @@
 - The approved TEST application code is promoted with only channel/release changes. Candidate cache activation deletes old official release caches only, not TEST caches. Same-host Pages paths do not guarantee isolation of localStorage; do not transfer or clear user data.
 - Existing storage keys remain unchanged. Legacy Quick Seed tare is interpreted as KG where stored without explicit unit metadata by approved Build 73 migration logic.
 
-## Verification gate — NOT READY for release
+## Historical verification gate — resolved before release
 - Local JavaScript syntax and all six Node test suites passed (Bulk mathematical/app integration, Line 1, Quick Seed, production lines, timing).
 - Python tests compile. Added official v2.6 -> v2.7 browser upgrade: generate real legacy saved orders, Quick Seed draft/order, calculator history; verify saved settings/preferences/brain records, update banner, release identity, replacement cache, untouched TEST cache, offline reopening and legacy input restoration in both languages.
 - Local Chromium launch failed because /usr/bin/chromium points to a missing executable. No browser-level assertions ran. Hosted CI run 52234586431 passed syntax, all calculation/timing suites, 28 rendered disclosure profiles, Phase 1 (en/es), all 12 Phase 2 Quick Notes profiles, and 20 equivalent calculator workflows. Only the new official upgrade check failed: while preparing the old v2.6 baseline, the stored Quick Seed draft quantity did not match the intended replacement value "4". No update had occurred. The corrected test focuses the old editor, replaces the existing quantity using actual keyboard input, asserts the UI value and awaits persisted draft data before leaving the old calculator. Original data-preservation assertions remain intact. Awaiting a new hosted run; production upgrade/offline and native iPhone verification remain pending.
