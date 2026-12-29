@@ -1,8 +1,14 @@
 /* Offline cache for this GitHub Pages app, scoped to the current repository. */
+const RELEASE='v2.7-release-1';
 const CACHE='production-calculator-v27-release-1';
 const FILES=['./','./index.html','./app.js','./icons.js','./production-details.js','./quick-notes.js','./styles.css','./brain.js','./brain.css','./manifest.webmanifest','./version.json','./assets/js-studio.png','./assets/prod-calc-qr.png','./assets/prod-calc-180.png','./assets/prod-calc-192.png','./assets/prod-calc-512.png'];
-self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES)).then(()=>self.skipWaiting()));});
-self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>/^production-calculator-v\d+-release-\d+$/.test(key)&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim()));});
+self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES.map(path=>new Request(path,{cache:'reload'})))).then(()=>self.skipWaiting()));});
+// Claim the existing application tabs before removing superseded release
+// caches. A previously controlling worker may still be completing requests.
+self.addEventListener('activate',event=>{
+ event.waitUntil(self.clients.claim().then(()=>caches.keys()).then(keys=>
+  Promise.all(keys.filter(key=>/^production-calculator-v\d+-release-\d+$/.test(key)&&key!==CACHE).map(key=>caches.delete(key)))));
+});
 self.addEventListener('fetch',event=>{
  const request=event.request;
  const url=new URL(request.url);
@@ -67,4 +73,11 @@ self.addEventListener('fetch',event=>{
 
 });
 
-self.addEventListener('message',event=>{if(event.data&&event.data.type==='SKIP_WAITING')self.skipWaiting();});
+self.addEventListener('message',event=>{
+ if(event.data?.type==='SKIP_WAITING')self.skipWaiting();
+ // The controller, not the presence of a cache or a registration, proves
+ // which release is actually serving the installed application.
+ if(event.data?.type==='GET_OFFLINE_RELEASE'&&event.ports[0]){
+  event.ports[0].postMessage({release:RELEASE,cache:CACHE});
+ }
+});

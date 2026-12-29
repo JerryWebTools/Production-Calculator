@@ -2934,7 +2934,57 @@ window.addEventListener('pageshow',()=>checkForReleaseUpdates(true));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkForReleaseUpdates(true)});
 window.addEventListener('online',()=>checkForReleaseUpdates(true));
 setInterval(()=>{if(!document.hidden)checkForReleaseUpdates()},5*60*1000);
-if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>reg.update()).catch(()=>{});
+// The deployed v2.6 updater can navigate as soon as a new worker starts
+// installing. A v2.7 document must not mistake that for offline readiness.
+// Verify the actual controlling worker; if necessary register this release
+// explicitly on the SAME scope, preserving all existing application data.
+if('serviceWorker' in navigator && location.protocol==='https:'){
+ const workers=navigator.serviceWorker;
+ let ensuringOffline=null;
+ function identifyController(worker){
+  if(!worker||worker.state!=='activated')return Promise.resolve(null);
+  return new Promise(resolve=>{
+   const channel=new MessageChannel();
+   const finish=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+   const timer=setTimeout(()=>finish(null),600);
+   channel.port1.onmessage=event=>finish(event.data);
+   try{worker.postMessage({type:'GET_OFFLINE_RELEASE'},[channel.port2]);}catch{finish(null);}
+  });
+ }
+ async function verifiedController(){
+  const worker=workers.controller;
+  const identity=await identifyController(worker);
+  return worker===workers.controller&&identity?.release===LOCAL_RELEASE;
+ }
+ function ensureOfflineRelease(){
+  if(ensuringOffline)return ensuringOffline;
+  ensuringOffline=(async()=>{
+   if(await verifiedController()){
+    document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
+    return;
+   }
+   delete document.documentElement.dataset.offlineRelease;
+   if(navigator.onLine===false)return;
+   // A release-specific script URL avoids relying on an older script
+   // registration to finish its asynchronous update before the device goes offline.
+   const registration=await workers.register('./sw.js?v='+encodeURIComponent(LOCAL_RELEASE),
+    {scope:'./',updateViaCache:'none'});
+   if(registration.waiting)registration.waiting.postMessage({type:'SKIP_WAITING'});
+   const until=Date.now()+12000;
+   while(Date.now()<until){
+    if(await verifiedController()){
+     document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
+     return;
+    }
+    await new Promise(resolve=>setTimeout(resolve,150));
+   }
+  })().catch(()=>{}).finally(()=>{ensuringOffline=null;});
+  return ensuringOffline;
+ }
+ workers.addEventListener('controllerchange',()=>ensureOfflineRelease());
+ window.addEventListener('online',()=>ensureOfflineRelease());
+ ensureOfflineRelease();
+}
 checkForReleaseUpdates(true);
 })();
 

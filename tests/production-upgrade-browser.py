@@ -1,5 +1,6 @@
 """Verify the official v2.6 Release 1 -> v2.7 Release 1 upgrade, not TEST."""
 import argparse
+import hashlib
 import io
 import json
 import tarfile
@@ -27,6 +28,42 @@ DRAFT = "production-calculator-quick-seed-draft-v1"
 ORDERS = "production-calculator-quick-seed-saved-orders-v1"
 DISMISS = "production-calculator-install-banner-dismissed"
 KEYS = [PREF, SAVED, SETTINGS, HISTORY, BRAIN, DRAFT, ORDERS, DISMISS]
+
+ASSETS = ["index.html", "app.js", "icons.js", "production-details.js",
+          "quick-notes.js", "styles.css", "brain.js", "brain.css", "version.json"]
+EXPECTED = {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in ASSETS}
+CONTROLLER_IDENTITY = """async () => {
+  const w=navigator.serviceWorker.controller;
+  if(!w||w.state!=='activated')return null;
+  const identity=await new Promise(resolve=>{
+    const ch=new MessageChannel();
+    const done=value=>{clearTimeout(timer);ch.port1.close();resolve(value);};
+    const timer=setTimeout(()=>done(null),650);
+    ch.port1.onmessage=e=>done(e.data);
+    try{w.postMessage({type:'GET_OFFLINE_RELEASE'},[ch.port2]);}catch{done(null);}
+  });
+  return w===navigator.serviceWorker.controller?identity:null;
+}"""
+def verify_controller(page, stage):
+    try:
+        page.wait_for_function(
+            f"async () => (await ({CONTROLLER_IDENTITY})())?.release==='v2.7-release-1'",
+            timeout=18000,
+        )
+        identity=page.evaluate(CONTROLLER_IDENTITY)
+        assert identity == {"release":"v2.7-release-1","cache":NEW_CACHE}, identity
+        print(f"{stage}: verified controlling worker identity={identity}",flush=True)
+    except Exception:
+        diagnostic=page.evaluate("""async () => {
+          const r=await navigator.serviceWorker.getRegistration();
+          const info=w=>w?{url:w.scriptURL,state:w.state}:null;
+          return {controller:info(navigator.serviceWorker.controller),
+            active:info(r?.active),waiting:info(r?.waiting),installing:info(r?.installing),
+            scope:r?.scope,caches:await caches.keys(),
+            offlineRelease:document.documentElement.dataset.offlineRelease};
+        }""")
+        print(f"{stage}: unable to verify controller: {diagnostic}",flush=True)
+        raise
 
 def verify(browser, url, state, baseline, lang):
     state.update(root=baseline, offline=False)
@@ -118,6 +155,7 @@ def verify(browser, url, state, baseline, lang):
         expect(page).to_have_title("Prod Calc · v2.7")
         expect(page.locator(".testEnvironmentBanner")).to_have_count(0)
         expect(page.locator('[data-line="bulk"] small')).to_have_text("Solo empaque" if es else "Pack Only")
+        verify_controller(page,f"{lang} online after upgrade")
         page.wait_for_function("""async ([old,current,other])=>{
           const c=navigator.serviceWorker.controller, r=await navigator.serviceWorker.getRegistration();
           return c?.state==='activated' && r?.active===c && await caches.has(current)
@@ -137,7 +175,9 @@ def verify(browser, url, state, baseline, lang):
               './production-details.js','./quick-notes.js','./styles.css',
               './brain.js','./brain.css','./version.json']){
             const r=await c.match(new URL(path,base));
-            result[path]=r?{ok:r.ok,bytes:(await r.clone().arrayBuffer()).byteLength,
+            const data=r?await r.clone().arrayBuffer():null;
+            result[path]=r?{ok:r.ok,bytes:data.byteLength,
+              sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join(''),
               current:path==='./index.html'||path==='./'?(await r.text()).includes('Prod Calc · v2.7'):
                 path==='./version.json'?(await r.json()).build==='v2.7-release-1':true}:null;
           }
@@ -145,6 +185,9 @@ def verify(browser, url, state, baseline, lang):
         }""", [NEW_CACHE,url])
         print(f"{lang}: online upgrade and all original storage bytes preserved; cache={cached}; update URL={page.url}",flush=True)
         assert all(r and r["ok"] and r["bytes"]>0 and r["current"] for r in cached.values()),cached
+        for path,asset in cached.items():
+            assert asset["sha256"]==EXPECTED["index.html" if path=="./" else path.removeprefix("./")],(path,asset)
+
         # Distinguish service-worker cache reads, document commit and load
         # completion. Capture failed resource and navigation details in CI.
         events=[]
@@ -157,20 +200,28 @@ def verify(browser, url, state, baseline, lang):
         state["offline"] = True
         ctx.set_offline(True)
         page.wait_for_function("!navigator.onLine")
-        probe=page.evaluate("""async base=>{
-          const urls=[new URL('index.html',base),new URL('app.js?v=27-release-1',base)];
-          return await Promise.all(urls.map(async url=>{
+        verify_controller(page,f"{lang} offline before navigation")
+        probe=page.evaluate("""async ([base,names])=>{
+          const versioned=['app.js','icons.js','production-details.js','quick-notes.js','styles.css','brain.js','brain.css'];
+          return await Promise.all(names.map(async path=>{
+            const url=new URL(path,base);
+            if(versioned.includes(path))url.searchParams.set('v','27-release-1');
             let timer;
             try {
               return await Promise.race([
-                fetch(url).then(async r=>({url:String(url),ok:r.ok,bytes:(await r.arrayBuffer()).byteLength})),
-                new Promise(resolve=>{timer=setTimeout(()=>resolve({url:String(url),error:'timeout'}),6000)})
+                fetch(url,{cache:'no-store'}).then(async r=>{
+                  const data=await r.arrayBuffer();
+                  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join('');
+                  return {path,ok:r.ok,bytes:data.byteLength,sha256};
+                }),
+                new Promise(resolve=>{timer=setTimeout(()=>resolve({path,error:'timeout'}),8500)})
               ]);
-            } catch(e) {return {url:String(url),error:String(e)};}
+            } catch(e) {return {path,error:String(e)};}
             finally {clearTimeout(timer);}
           }));
-        }""",url)
+        }""",[url,ASSETS])
         print(f"{lang}: offline controlled-page asset probe={probe}",flush=True)
+        assert all(r.get("ok") and r.get("bytes",0)>0 and r.get("sha256")==EXPECTED[r["path"]] for r in probe),probe
         # A fresh app launch and the legacy ?updated reload are both mandatory.
         # A probe is additional diagnostic evidence, not a substitute.
         reopened=ctx.new_page()
@@ -189,6 +240,7 @@ def verify(browser, url, state, baseline, lang):
             print(f"{lang}: fresh offline navigation committed; status={launch.status}",flush=True)
             reopened.wait_for_load_state("domcontentloaded",timeout=15000)
             expect(reopened).to_have_title("Prod Calc · v2.7")
+            verify_controller(reopened,f"{lang} fresh offline launch")
             assert not reopened.evaluate("navigator.onLine")
             assert reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)==after
             print(f"{lang}: offline fresh launch passed with original data",flush=True)
@@ -205,7 +257,7 @@ def verify(browser, url, state, baseline, lang):
         except Exception:
             print(f"{lang}: offline reload failure; page={page.url}; events={json.dumps(events,ensure_ascii=False)}",flush=True)
             raise
-        assert all(r.get("ok") and r.get("bytes",0)>0 for r in probe),probe
+        verify_controller(page,f"{lang} offline reload")
         expect(page).to_have_title("Prod Calc · v2.7")
         assert not page.evaluate("navigator.onLine")
         assert page.evaluate("key=>JSON.parse(localStorage.getItem(key)).language",PREF)==lang
