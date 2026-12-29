@@ -32,9 +32,11 @@ KEYS = [PREF, SAVED, SETTINGS, HISTORY, BRAIN, DRAFT, ORDERS, DISMISS]
 ASSETS = ["index.html", "app.js", "icons.js", "production-details.js",
           "quick-notes.js", "styles.css", "brain.js", "brain.css", "version.json"]
 EXPECTED = {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in ASSETS}
-CONTROLLER_IDENTITY = """async () => {
-  const w=navigator.serviceWorker.controller;
-  if(!w||w.state!=='activated')return null;
+CONTROLLER_IDENTITY = """async ([old,current,other]) => {
+  const workers=navigator.serviceWorker;
+  const w=workers.controller;
+  const settled=r=>r?.active===w&&w?.state==='activated'&&!r.installing&&!r.waiting;
+  if(!settled(await workers.getRegistration()))return null;
   const identity=await new Promise(resolve=>{
     const ch=new MessageChannel();
     const done=value=>{clearTimeout(timer);ch.port1.close();resolve(value);};
@@ -42,17 +44,24 @@ CONTROLLER_IDENTITY = """async () => {
     ch.port1.onmessage=e=>done(e.data);
     try{w.postMessage({type:'GET_OFFLINE_RELEASE'},[ch.port2]);}catch{done(null);}
   });
-  return w===navigator.serviceWorker.controller?identity:null;
+  if(identity?.release!=='v2.7-release-1'||identity.cache!==current)return null;
+  const cacheKeys=await caches.keys();
+  if(!cacheKeys.includes(current)||cacheKeys.includes(old)||!cacheKeys.includes(other))return null;
+  if(document.documentElement.dataset.offlineRelease!==identity.release)return null;
+  if(w!==workers.controller||!settled(await workers.getRegistration()))return null;
+  return {release:identity.release,cache:identity.cache,scriptURL:w.scriptURL,
+    activated:true,oldRemoved:true,testRetained:true};
 }"""
 def verify_controller(page, stage):
     try:
-        page.wait_for_function(
-            f"async () => (await ({CONTROLLER_IDENTITY})())?.release==='v2.7-release-1'",
-            timeout=18000,
-        )
-        identity=page.evaluate(CONTROLLER_IDENTITY)
-        assert identity == {"release":"v2.7-release-1","cache":NEW_CACHE}, identity
-        print(f"{stage}: verified controlling worker identity={identity}",flush=True)
+        # Return the identity from the SAME settled observation. Querying a
+        # second time could observe an entirely different, activating worker.
+        handle=page.wait_for_function(CONTROLLER_IDENTITY,
+            arg=[OLD_CACHE,NEW_CACHE,TEST_CACHE],timeout=30000,polling=250)
+        identity=handle.json_value()
+        assert identity["release"]=="v2.7-release-1" and identity["cache"]==NEW_CACHE,identity
+        assert identity["activated"] and identity["oldRemoved"] and identity["testRetained"],identity
+        print(f"{stage}: verified settled controlling worker identity={identity}",flush=True)
     except Exception:
         diagnostic=page.evaluate("""async () => {
           const r=await navigator.serviceWorker.getRegistration();
@@ -158,7 +167,7 @@ def verify(browser, url, state, baseline, lang):
         verify_controller(page,f"{lang} online after upgrade")
         page.wait_for_function("""async ([old,current,other])=>{
           const c=navigator.serviceWorker.controller, r=await navigator.serviceWorker.getRegistration();
-          return c?.state==='activated' && r?.active===c && await caches.has(current)
+          return c?.state==='activated' && r?.active===c && !r.installing && !r.waiting && await caches.has(current)
             && !(await caches.has(old)) && await caches.has(other);
         }""", arg=[OLD_CACHE,NEW_CACHE,TEST_CACHE])
         after = snapshot()

@@ -2934,13 +2934,13 @@ window.addEventListener('pageshow',()=>checkForReleaseUpdates(true));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkForReleaseUpdates(true)});
 window.addEventListener('online',()=>checkForReleaseUpdates(true));
 setInterval(()=>{if(!document.hidden)checkForReleaseUpdates()},5*60*1000);
-// The deployed v2.6 updater can navigate as soon as a new worker starts
-// installing. A v2.7 document must not mistake that for offline readiness.
-// Verify the actual controlling worker; if necessary register this release
-// explicitly on the SAME scope, preserving all existing application data.
+// The v2.6 updater can navigate while its inherited registration is still
+// installing. Finish that handoff first. A duplicate registration during
+// activation can briefly replace a perfectly good controlling worker.
 if('serviceWorker' in navigator && location.protocol==='https:'){
  const workers=navigator.serviceWorker;
  let ensuringOffline=null;
+ const pause=()=>new Promise(resolve=>setTimeout(resolve,150));
  function identifyController(worker){
   if(!worker||worker.state!=='activated')return Promise.resolve(null);
   return new Promise(resolve=>{
@@ -2951,33 +2951,64 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
    try{worker.postMessage({type:'GET_OFFLINE_RELEASE'},[channel.port2]);}catch{finish(null);}
   });
  }
- async function verifiedController(){
+ function settled(registration,worker){
+  return registration?.active===worker&&worker?.state==='activated'&&
+   !registration.installing&&!registration.waiting;
+ }
+ async function controllerRelease(){
   const worker=workers.controller;
+  const registration=await workers.getRegistration();
+  if(!settled(registration,worker))return null;
   const identity=await identifyController(worker);
-  return worker===workers.controller&&identity?.release===LOCAL_RELEASE;
+  const current=await workers.getRegistration();
+  if(worker!==workers.controller||!settled(current,worker))return null;
+  return identity?.release||null;
+ }
+ async function waitForController(millis){
+  const until=Date.now()+millis;
+  do{
+   const release=await controllerRelease();
+   if(release===LOCAL_RELEASE){
+    document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
+    return true;
+   }
+   // A newer installed release must never be replaced by this older page.
+   if(release&&releaseRank(release)>releaseRank(LOCAL_RELEASE))return true;
+   if(navigator.onLine===false)return false;
+   if(Date.now()<until)await pause();
+  }while(Date.now()<until);
+  return false;
  }
  function ensureOfflineRelease(){
   if(ensuringOffline)return ensuringOffline;
   ensuringOffline=(async()=>{
-   if(await verifiedController()){
-    document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
+   delete document.documentElement.dataset.offlineRelease;
+   const original=await workers.getRegistration();
+   if(!original){
+    if(navigator.onLine===false)return;
+    await workers.register('./sw.js',{scope:'./',updateViaCache:'none'});
+    await waitForController(12000);
     return;
    }
-   delete document.documentElement.dataset.offlineRelease;
+   // The existing updater has already requested an update. Give it time to
+   // complete without changing its script URL or starting a second install.
+   if(await waitForController(8000))return;
    if(navigator.onLine===false)return;
-   // A release-specific script URL avoids relying on an older script
-   // registration to finish its asynchronous update before the device goes offline.
-   const registration=await workers.register('./sw.js?v='+encodeURIComponent(LOCAL_RELEASE),
+   const registration=await workers.getRegistration();
+   if(!registration)return;
+   // Never repair an install/activation that is still in flight.
+   if(registration.installing||registration.waiting||
+      registration.active?.state==='activating')return;
+   if(await waitForController(0))return;
+   // Recheck immediately after the asynchronous identity probe.
+   const stale=await workers.getRegistration();
+   if(stale?.installing||stale?.waiting||stale?.active?.state==='activating')return;
+   if(!stale)return;
+   // Only a settled registration with the wrong release needs this repair.
+   const repaired=await workers.register('./sw.js?v='+encodeURIComponent(LOCAL_RELEASE),
     {scope:'./',updateViaCache:'none'});
-   if(registration.waiting)registration.waiting.postMessage({type:'SKIP_WAITING'});
-   const until=Date.now()+12000;
-   while(Date.now()<until){
-    if(await verifiedController()){
-     document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
-     return;
-    }
-    await new Promise(resolve=>setTimeout(resolve,150));
-   }
+   if(repaired.waiting)repaired.waiting.postMessage({type:'SKIP_WAITING'});
+   await waitForController(12000);
   })().catch(()=>{}).finally(()=>{ensuringOffline=null;});
   return ensuringOffline;
  }
