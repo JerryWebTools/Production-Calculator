@@ -95,6 +95,42 @@ def verify_controller(page, stage):
         print(f"{stage}: unable to verify controller: {diagnostic}",flush=True)
         raise
 
+def assert_network_unavailable(page, stage):
+    # Version discovery explicitly bypasses SW caching. The server is also
+    # refusing requests, so this must reject, not return a cached response.
+    result=page.evaluate("""async ()=>{
+      const abort=new AbortController();
+      const timer=setTimeout(()=>abort.abort(),5000);
+      try {
+        const response=await fetch('./version.json?update_check=offline-proof-'+Date.now(),
+          {cache:'no-store',signal:abort.signal});
+        return {rejected:false,status:response.status,online:navigator.onLine};
+      } catch(e) {
+        return {rejected:e.name!=='AbortError',error:String(e),online:navigator.onLine};
+      } finally {clearTimeout(timer);}
+    }""")
+    assert result["rejected"], (stage,result)
+    print(f"{stage}: uncached network request rejected; browser signal={result['online']}",flush=True)
+
+
+def confirm_offline_target(page, cdp, stage):
+    # After a cross-document navigation Chromium may reset the renderer's
+    # navigator.onLine signal independently of the context's network block.
+    # Verify the real network block first, then reapply CDP's offline state
+    # to that actual renderer; never change navigator or app code in JS.
+    assert_network_unavailable(page,stage)
+    if page.evaluate("navigator.onLine"):
+        cdp.send("Network.emulateNetworkConditions",{
+            "offline":True,"latency":0,"downloadThroughput":0,"uploadThroughput":0,
+            "connectionType":"none"})
+        if page.evaluate("navigator.onLine"):
+            cdp.send("Network.overrideNetworkState",{
+                "offline":True,"latency":0,"downloadThroughput":0,"uploadThroughput":0,
+                "connectionType":"none"})
+    page.wait_for_function("!navigator.onLine",timeout=8000)
+    assert_network_unavailable(page,stage+" after target offline confirmation")
+
+
 def verify(browser, url, state, baseline, lang):
     state.update(root=baseline, offline=False)
     es = lang == "es"
@@ -260,6 +296,7 @@ def verify(browser, url, state, baseline, lang):
         page.wait_for_function("!navigator.onLine")
         reopened.wait_for_function("!navigator.onLine")
         verify_controller(page,f"{lang} offline before navigation")
+        assert_network_unavailable(page,f"{lang} offline before navigation")
         probe=page.evaluate("""async ([base,names])=>{
           const versioned=['app.js','icons.js','production-details.js','quick-notes.js','styles.css','brain.js','brain.css'];
           return await Promise.all(names.map(async path=>{
@@ -288,7 +325,7 @@ def verify(browser, url, state, baseline, lang):
             reopened.wait_for_load_state("domcontentloaded",timeout=15000)
             expect(reopened).to_have_title("Prod Calc · v2.7")
             verify_controller(reopened,f"{lang} fresh offline launch")
-            reopened.wait_for_function("!navigator.onLine")
+            confirm_offline_target(reopened,cdp,f"{lang} fresh offline launch")
             offline_data=reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)
             for key in KEYS:
                 assert offline_data[key]==after[key], (key,after[key],offline_data[key])
@@ -308,7 +345,8 @@ def verify(browser, url, state, baseline, lang):
             raise
         verify_controller(page,f"{lang} offline reload")
         expect(page).to_have_title("Prod Calc · v2.7")
-        assert not page.evaluate("navigator.onLine")
+        reload_cdp=ctx.new_cdp_session(page)
+        confirm_offline_target(page,reload_cdp,f"{lang} offline reload")
         assert page.evaluate("key=>JSON.parse(localStorage.getItem(key)).language",PREF)==lang
         page.locator('[data-line="1"]').click()
         expect(get("savedList")).to_contain_text("Legacy 1")
