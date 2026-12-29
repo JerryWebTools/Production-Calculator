@@ -240,9 +240,25 @@ def verify(browser, url, state, baseline, lang):
         ctx.on("request",lambda req:record("request",req.method,req.url,req.resource_type))
         ctx.on("response",lambda res:record("response",res.status,res.url,res.from_service_worker))
         ctx.on("requestfailed",lambda req:record("failed",req.url,req.failure))
+        # A fresh app launch and the legacy ?updated reload are both mandatory.
+        # A probe is additional diagnostic evidence, not a substitute.
+        reopened=ctx.new_page()
+        reopened.on("pageerror",lambda e:errors.append(str(e)))
+        reopened.on("console",lambda msg:record("console",msg.type,msg.text) if msg.type in ("error","warning") else None)
+        cdp=ctx.new_cdp_session(reopened)
+        cdp.send("Network.enable")
+        cdp.send("Page.enable")
+        cdp.on("Network.requestWillBeSent",lambda e:record("cdp-request",e.get("type"),e["request"]["url"]))
+        cdp.on("Network.responseReceived",lambda e:record("cdp-response",e.get("type"),e["response"]["url"],e["response"].get("fromServiceWorker")))
+        cdp.on("Network.loadingFailed",lambda e:record("cdp-failed",e.get("type"),e.get("errorText")))
+        cdp.on("Page.domContentEventFired",lambda e:record("cdp-domcontentloaded"))
+        # Open an empty tab before disconnecting, so Chromium applies offline
+        # emulation to both targets. No app page or fixture is loaded here.
+        assert reopened.url=="about:blank", reopened.url
         state["offline"] = True
         ctx.set_offline(True)
         page.wait_for_function("!navigator.onLine")
+        reopened.wait_for_function("!navigator.onLine")
         verify_controller(page,f"{lang} offline before navigation")
         probe=page.evaluate("""async ([base,names])=>{
           const versioned=['app.js','icons.js','production-details.js','quick-notes.js','styles.css','brain.js','brain.css'];
@@ -265,18 +281,6 @@ def verify(browser, url, state, baseline, lang):
         }""",[url,ASSETS])
         print(f"{lang}: offline controlled-page asset probe={probe}",flush=True)
         assert all(r.get("ok") and r.get("bytes",0)>0 and r.get("sha256")==EXPECTED[r["path"]] for r in probe),probe
-        # A fresh app launch and the legacy ?updated reload are both mandatory.
-        # A probe is additional diagnostic evidence, not a substitute.
-        reopened=ctx.new_page()
-        reopened.on("pageerror",lambda e:errors.append(str(e)))
-        reopened.on("console",lambda msg:record("console",msg.type,msg.text) if msg.type in ("error","warning") else None)
-        cdp=ctx.new_cdp_session(reopened)
-        cdp.send("Network.enable")
-        cdp.send("Page.enable")
-        cdp.on("Network.requestWillBeSent",lambda e:record("cdp-request",e.get("type"),e["request"]["url"]))
-        cdp.on("Network.responseReceived",lambda e:record("cdp-response",e.get("type"),e["response"]["url"],e["response"].get("fromServiceWorker")))
-        cdp.on("Network.loadingFailed",lambda e:record("cdp-failed",e.get("type"),e.get("errorText")))
-        cdp.on("Page.domContentEventFired",lambda e:record("cdp-domcontentloaded"))
         try:
             launch=reopened.goto(url,wait_until="commit",timeout=20000)
             assert launch and launch.from_service_worker
@@ -284,8 +288,10 @@ def verify(browser, url, state, baseline, lang):
             reopened.wait_for_load_state("domcontentloaded",timeout=15000)
             expect(reopened).to_have_title("Prod Calc · v2.7")
             verify_controller(reopened,f"{lang} fresh offline launch")
-            assert not reopened.evaluate("navigator.onLine")
-            assert reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)==after
+            reopened.wait_for_function("!navigator.onLine")
+            offline_data=reopened.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)
+            for key in KEYS:
+                assert offline_data[key]==after[key], (key,after[key],offline_data[key])
             print(f"{lang}: offline fresh launch passed with original data",flush=True)
         except Exception:
             print(f"{lang}: offline launch diagnostics: {json.dumps(events,ensure_ascii=False)}",flush=True)
