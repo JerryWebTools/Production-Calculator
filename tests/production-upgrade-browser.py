@@ -8,7 +8,6 @@ from time import monotonic
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
-from shutil import which
 from ssl import SSLContext, PROTOCOL_TLS_SERVER
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -76,10 +75,21 @@ def verify_controller(page, stage):
     except Exception:
         diagnostic=page.evaluate("""async () => {
           const r=await navigator.serviceWorker.getRegistration();
-          const info=w=>w?{url:w.scriptURL,state:w.state}:null;
-          return {controller:info(navigator.serviceWorker.controller),
-            active:info(r?.active),waiting:info(r?.waiting),installing:info(r?.installing),
+          const info=async w=>{
+            if(!w)return null;
+            const identity=await new Promise(resolve=>{
+              const ch=new MessageChannel();
+              const done=value=>{clearTimeout(timer);ch.port1.close();resolve(value);};
+              const timer=setTimeout(()=>done(null),1000);
+              ch.port1.onmessage=e=>done(e.data);
+              try{w.postMessage({type:'GET_OFFLINE_RELEASE'},[ch.port2]);}catch(e){done({error:String(e)});}
+            });
+            return {url:w.scriptURL,state:w.state,identity};
+          };
+          return {controller:await info(navigator.serviceWorker.controller),
+            active:await info(r?.active),waiting:await info(r?.waiting),installing:await info(r?.installing),
             scope:r?.scope,caches:await caches.keys(),
+            scripts:Array.from(document.scripts,s=>s.src).filter(Boolean),
             offlineRelease:document.documentElement.dataset.offlineRelease};
         }""")
         print(f"{stage}: unable to verify controller: {diagnostic}",flush=True)
@@ -105,6 +115,15 @@ def verify(browser, url, state, baseline, lang):
         get = lambda ident: page.locator("#" + ident)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        worker_events=[]
+        diagnostic_cdp=ctx.new_cdp_session(page)
+        def record_worker_versions(event):
+            for version in event.get("versions",[]):
+                item={k:version.get(k) for k in ("versionId","scriptURL","status","runningStatus","controlledClients")}
+                if len(worker_events)<80 and item not in worker_events:
+                    worker_events.append(item)
+        diagnostic_cdp.on("ServiceWorker.workerVersionUpdated",record_worker_versions)
+        diagnostic_cdp.send("ServiceWorker.enable")
         snapshot = lambda: page.evaluate("keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))",KEYS)
         page.goto(url)
         expect(get("whatsNewTitle")).to_contain_text("v2.6")
@@ -178,7 +197,13 @@ def verify(browser, url, state, baseline, lang):
         expect(page).to_have_title("Prod Calc · v2.7")
         expect(page.locator(".testEnvironmentBanner")).to_have_count(0)
         expect(page.locator('[data-line="bulk"] small')).to_have_text("Solo empaque" if es else "Pack Only")
-        verify_controller(page,f"{lang} online after upgrade")
+        try:
+            verify_controller(page,f"{lang} online after upgrade")
+        except Exception:
+            print(f"{lang}: worker lifecycle={json.dumps(worker_events)}; pageerrors={errors}",flush=True)
+            raise
+        finally:
+            diagnostic_cdp.detach()
         after = snapshot()
         # Existing data may gain explicit tare-unit metadata when QS is opened.
         for key in KEYS:
@@ -323,8 +348,8 @@ if __name__ == "__main__":
             Thread(target=server.serve_forever,daemon=True).start()
             url=f"https://127.0.0.1:{server.server_port}/"
             try:
-                with sync_playwright() as pw, pw.chromium.launch(executable_path=which("chromium"),args=["--ignore-certificate-errors"]) as browser:
-                    print(f"Migration browser: Chromium {browser.version}",flush=True)
+                with sync_playwright() as pw, pw.chromium.launch(channel="chromium",args=["--ignore-certificate-errors"]) as browser:
+                    print(f"Migration browser: Playwright-managed Chromium {browser.version}",flush=True)
                     for lang in ("en","es"):verify(browser,url,state,baseline,lang)
             finally:
                 server.shutdown()
