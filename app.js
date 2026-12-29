@@ -2940,6 +2940,7 @@ setInterval(()=>{if(!document.hidden)checkForReleaseUpdates()},5*60*1000);
 if('serviceWorker' in navigator && location.protocol==='https:'){
  const workers=navigator.serviceWorker;
  let ensuringOffline=null;
+ const activationRequested=new WeakSet();
  const pause=()=>new Promise(resolve=>setTimeout(resolve,150));
  function identifyController(worker){
   if(!worker||worker.state!=='activated')return Promise.resolve(null);
@@ -2964,9 +2965,20 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
   if(worker!==workers.controller||!settled(current,worker))return null;
   return identity?.release||null;
  }
+ function activateWaiting(registration){
+  const waiting=registration?.waiting;
+  // A fully installed worker can activate even if the connection was lost.
+  // Ask the inherited worker once rather than starting another installation.
+  if(waiting?.state!=='installed'||activationRequested.has(waiting))return;
+  try{
+   waiting.postMessage({type:'SKIP_WAITING'});
+   activationRequested.add(waiting);
+  }catch{}
+ }
  async function waitForController(millis){
   const until=Date.now()+millis;
   do{
+   activateWaiting(await workers.getRegistration());
    const release=await controllerRelease();
    if(release===LOCAL_RELEASE){
     document.documentElement.dataset.offlineRelease=LOCAL_RELEASE;
@@ -2974,7 +2986,6 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
    }
    // A newer installed release must never be replaced by this older page.
    if(release&&releaseRank(release)>releaseRank(LOCAL_RELEASE))return true;
-   if(navigator.onLine===false)return false;
    if(Date.now()<until)await pause();
   }while(Date.now()<until);
   return false;
@@ -3007,7 +3018,7 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
    // Only a settled registration with the wrong release needs this repair.
    const repaired=await workers.register('./sw.js?v='+encodeURIComponent(LOCAL_RELEASE),
     {scope:'./',updateViaCache:'none'});
-   if(repaired.waiting)repaired.waiting.postMessage({type:'SKIP_WAITING'});
+   activateWaiting(repaired);
    await waitForController(12000);
   })().catch(()=>{}).finally(()=>{ensuringOffline=null;});
   return ensuringOffline;

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import tarfile
+from time import monotonic
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
@@ -52,13 +53,23 @@ CONTROLLER_IDENTITY = """async ([old,current,other]) => {
   return {release:identity.release,cache:identity.cache,scriptURL:w.scriptURL,
     activated:true,oldRemoved:true,testRetained:true};
 }"""
+def wait_for_observation(page, expression, arg, stage, timeout=30):
+    # evaluate explicitly awaits the JavaScript promise. A truthy promise
+    # handle is not sufficient evidence of a successful asynchronous check.
+    deadline=monotonic()+timeout
+    while monotonic()<deadline:
+        value=page.evaluate(expression,arg)
+        if value:
+            return value
+        page.wait_for_timeout(250)
+    raise AssertionError(f"{stage}: condition did not settle within {timeout} seconds")
+
 def verify_controller(page, stage):
     try:
         # Return the identity from the SAME settled observation. Querying a
         # second time could observe an entirely different, activating worker.
-        handle=page.wait_for_function(CONTROLLER_IDENTITY,
-            arg=[OLD_CACHE,NEW_CACHE,TEST_CACHE],timeout=30000,polling=250)
-        identity=handle.json_value()
+        identity=wait_for_observation(page,CONTROLLER_IDENTITY,
+            [OLD_CACHE,NEW_CACHE,TEST_CACHE],stage)
         assert identity["release"]=="v2.7-release-1" and identity["cache"]==NEW_CACHE,identity
         assert identity["activated"] and identity["oldRemoved"] and identity["testRetained"],identity
         print(f"{stage}: verified settled controlling worker identity={identity}",flush=True)
@@ -98,7 +109,10 @@ def verify(browser, url, state, baseline, lang):
         page.goto(url)
         expect(get("whatsNewTitle")).to_contain_text("v2.6")
         get("whatsNewClose").click()
-        page.wait_for_function("key=>navigator.serviceWorker.controller && caches.has(key)",arg=OLD_CACHE)
+        wait_for_observation(page,"""async key=>{
+          const c=navigator.serviceWorker.controller,r=await navigator.serviceWorker.getRegistration();
+          return c?.state==='activated'&&r?.active===c&&!r.installing&&!r.waiting&&await caches.has(key);
+        }""",OLD_CACHE,f"{lang} deployed v2.6 baseline")
 
         # Save a real legacy calculation from every supported existing line.
         for line in ("1","3","4","leg","standalone"):
@@ -165,11 +179,6 @@ def verify(browser, url, state, baseline, lang):
         expect(page.locator(".testEnvironmentBanner")).to_have_count(0)
         expect(page.locator('[data-line="bulk"] small')).to_have_text("Solo empaque" if es else "Pack Only")
         verify_controller(page,f"{lang} online after upgrade")
-        page.wait_for_function("""async ([old,current,other])=>{
-          const c=navigator.serviceWorker.controller, r=await navigator.serviceWorker.getRegistration();
-          return c?.state==='activated' && r?.active===c && !r.installing && !r.waiting && await caches.has(current)
-            && !(await caches.has(old)) && await caches.has(other);
-        }""", arg=[OLD_CACHE,NEW_CACHE,TEST_CACHE])
         after = snapshot()
         # Existing data may gain explicit tare-unit metadata when QS is opened.
         for key in KEYS:

@@ -74,7 +74,7 @@ self.addEventListener('fetch',event=>{
 });
 
 self.addEventListener('message',event=>{
- if(event.data?.type==='SKIP_WAITING')self.skipWaiting();
+ if(event.data?.type==='SKIP_WAITING')event.waitUntil(self.skipWaiting());
  // The controller, not the presence of a cache or a registration, proves
  // which release is actually serving the installed application.
  if(event.data?.type==='GET_OFFLINE_RELEASE'&&event.ports[0]){
