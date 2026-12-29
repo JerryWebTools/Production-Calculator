@@ -1,3 +1,23 @@
+# Production Calculator v2.7 Release 1 — candidate
+
+This is the official Production Calculator repository. The production URL remains
+https://jerrywebtools.github.io/Production-Calculator/. Do not uninstall the PWA,
+clear local storage or change its origin or scope when upgrading.
+
+This candidate promotes the approved TEST Build 73 Phase 1 and Phase 2 workflows.
+Phase 3 and Phase 4 are excluded. See PROJECT_MEMORY.md for the release gate,
+compatibility evidence, and rollback plan. The official production updater uses
+`v2.7-release-1`, not a TEST build identifier.
+
+## Verification
+Run the PRODUCTION calculator GitHub Actions workflow; it includes the exact
+deployed v2.6 Release 1 upgrade and offline test. Historical TEST upgrade tests
+remain in the TEST repository.
+
+## Archived development history
+The following historical notes are preserved for reference and are not release
+instructions for the official production repository.
+
 # Production Calculator v2.3 — Consolidated Test Build
 
 TEST BUILD ONLY. Upload these seven files (index.html, app.js, styles.css, brain.js, brain.css, sw.js, README.md) to the *Production-Calculator-Test* GitHub Pages repository root, not the production repo.
